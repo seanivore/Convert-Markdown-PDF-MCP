@@ -1,329 +1,290 @@
-"""Core PDF conversion functionality for markdown to PDF conversion."""
+"""Convert Markdown to a styled PDF with ReportLab."""
 
+import html
 import os
+import re
+import sys
 import tempfile
-import urllib.request
 import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Optional, Dict
 from urllib.parse import urlparse
+from xml.etree import ElementTree
+from xml.sax.saxutils import escape
 
 import markdown
-from xml.etree import ElementTree
 from PIL import Image as PILImage
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image, Table
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import inch
-from reportlab.lib.styles import ParagraphStyle
-from .vscode_styles import get_vscode_stylesheet, em_to_pt, THEME_COLORS
-from markdown.extensions import fenced_code, codehilite, attr_list, tables, toc, extra
+from reportlab.platypus import (
+    HRFlowable,
+    Image,
+    ListFlowable,
+    ListItem,
+    Paragraph,
+    Preformatted,
+    SimpleDocTemplate,
+    Table,
+    TableStyle,
+)
+
+from .vscode_styles import THEME_COLORS, em_to_pt, get_vscode_stylesheet
+
+MARGIN = 72
+CONTENT_WIDTH = A4[0] - 2 * MARGIN
+XML_ENTITIES = {"amp", "lt", "gt", "quot", "apos"}
+
 
 class MDPDFError(Exception):
     """Base exception for MD-PDF-MCP"""
-    pass
+
 
 class InvalidMarkdownError(MDPDFError):
     """Raised when markdown cannot be parsed"""
-    pass
+
 
 class PDFGenerationError(MDPDFError):
     """Raised when PDF generation fails"""
-    pass
+
 
 class ImageError(MDPDFError):
     """Raised when image processing fails"""
-    pass
+
+
+def warn(message: str) -> None:
+    # stdout carries the MCP protocol, so warnings go to stderr.
+    print(f"md-pdf-mcp: {message}", file=sys.stderr)
+
 
 def is_url(path: str) -> bool:
-    """Check if a path is a URL."""
     try:
         result = urlparse(path)
         return all([result.scheme, result.netloc])
     except ValueError:
         return False
 
+
 def download_image(url: str, temp_dir: str) -> str:
-    """Download an image to a temporary file."""
     try:
-        filename = os.path.join(temp_dir, os.path.basename(url))
+        filename = os.path.join(temp_dir, os.path.basename(urlparse(url).path) or "image")
         urllib.request.urlretrieve(url, filename)
         return filename
     except (urllib.error.URLError, OSError) as e:
-        raise ImageError(f"Failed to download image {url}: {str(e)}")
+        raise ImageError(f"Failed to download image {url}: {e}")
+
 
 def get_image_size(image_path: str, max_width: float) -> tuple[float, float]:
-    """Calculate image dimensions constrained to max width."""
     try:
         with PILImage.open(image_path) as img:
-            orig_width, orig_height = img.size
-            if orig_width <= max_width:
-                return orig_width, orig_height
-            scale_factor = max_width / orig_width
-            new_height = orig_height * scale_factor
-            return max_width, new_height
+            width, height = img.size
     except Exception as e:
-        raise ImageError(f"Failed to process image {image_path}: {str(e)}")
+        raise ImageError(f"Failed to process image {image_path}: {e}")
+    if width <= max_width:
+        return width, height
+    return max_width, height * max_width / width
 
-def process_inline_text(element) -> str:
-    """Process inline text formatting (bold, italic, etc.)"""
-    if element.text is None:
-        element.text = ''
-        
-    text = element.text
-    
+
+def to_xml(html_text: str) -> str:
+    """Replace HTML named entities that XML doesn't know (like &nbsp;) with characters."""
+    def replace(match: re.Match) -> str:
+        name = match.group(1)
+        return match.group(0) if name in XML_ENTITIES else escape(html.unescape(match.group(0)))
+    return re.sub(r"&([A-Za-z][A-Za-z0-9]*);", replace, html_text)
+
+
+def inline(element, link_color: str) -> str:
+    """Render an element's inline content as ReportLab paragraph markup."""
+    parts = [escape(element.text or "")]
     for child in element:
-        if child.text:
-            if child.tag == 'strong' or child.tag == 'b':
-                text += f'<b>{child.text}</b>'
-            elif child.tag == 'em' or child.tag == 'i':
-                text += f'<i>{child.text}</i>'
+        if child.tag in ("ul", "ol"):
+            parts.append(escape(child.tail or ""))
+            continue
+        inner = inline(child, link_color)
+        if child.tag in ("strong", "b"):
+            parts.append(f"<b>{inner}</b>")
+        elif child.tag in ("em", "i"):
+            parts.append(f"<i>{inner}</i>")
+        elif child.tag == "code":
+            parts.append(f'<font face="Courier">{inner}</font>')
+        elif child.tag in ("del", "s"):
+            parts.append(f"<strike>{inner}</strike>")
+        elif child.tag == "sup":
+            parts.append(f"<super>{inner}</super>")
+        elif child.tag == "a":
+            href = escape(child.get("href", ""), {'"': "&quot;"})
+            parts.append(f'<a href="{href}" color="{link_color}"><u>{inner}</u></a>' if href else inner)
+        elif child.tag == "br":
+            parts.append("<br/>")
+        elif child.tag == "img":
+            alt = child.get("alt", "")
+            parts.append(escape(f"[{alt}]") if alt else "")
+        else:
+            parts.append(inner)
+        parts.append(escape(child.tail or ""))
+    return "".join(parts).strip()
+
+
+class Renderer:
+    def __init__(self, theme: str, temp_dir: str):
+        self.styles = get_vscode_stylesheet(theme)
+        self.colors = THEME_COLORS[theme]
+        self.link_color = self.colors["link"].hexval().replace("0x", "#")
+        self.temp_dir = temp_dir
+
+    def blocks(self, parent, width: float = CONTENT_WIDTH, body_style: str = "Body") -> list:
+        flowables = []
+        for element in parent:
+            flowables.extend(self.block(element, width, body_style))
+        return flowables
+
+    def paragraph(self, element, style: str) -> list:
+        text = inline(element, self.link_color)
+        return [Paragraph(text, self.styles[style])] if text else []
+
+    def block(self, element, width: float, body_style: str) -> list:
+        tag = element.tag
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            return self.paragraph(element, f"Heading{tag[1]}")
+        if tag == "p":
+            children = list(element)
+            if len(children) == 1 and children[0].tag == "img" and not (element.text or "").strip():
+                return self.image(children[0], width)
+            return self.paragraph(element, body_style)
+        if tag in ("ul", "ol"):
+            return [self.list(element, width)]
+        if tag == "pre":
+            code = element.find("code")
+            text = "".join((code if code is not None else element).itertext()).rstrip("\n")
+            block = Table([[Preformatted(text, self.styles["Code"])]], colWidths=[width])
+            block.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (0, 0), self.colors["pre_background"]),
+                ("BOX", (0, 0), (0, 0), 1, self.colors["widget_border"]),
+                ("LEFTPADDING", (0, 0), (0, 0), 9),
+                ("RIGHTPADDING", (0, 0), (0, 0), 9),
+                ("TOPPADDING", (0, 0), (0, 0), 9),
+                ("BOTTOMPADDING", (0, 0), (0, 0), 9),
+            ]))
+            block.spaceBefore = em_to_pt(0.3)
+            block.spaceAfter = em_to_pt(1.0)
+            return [block]
+        if tag == "blockquote":
+            inner = self.blocks(element, width - em_to_pt(1.2), "Blockquote")
+            table = Table([[inner]], colWidths=[width])
+            table.setStyle(TableStyle([
+                ("LINEBEFORE", (0, 0), (0, 0), 2, self.colors["quote_border"]),
+                ("LEFTPADDING", (0, 0), (0, 0), em_to_pt(0.8)),
+                ("TOPPADDING", (0, 0), (0, 0), 0),
+                ("BOTTOMPADDING", (0, 0), (0, 0), 0),
+            ]))
+            table.spaceAfter = em_to_pt(0.8)
+            return [table]
+        if tag == "table":
+            return [self.table(element, width)]
+        if tag == "hr":
+            return [HRFlowable(width="100%", thickness=0.5, color=self.colors["table_border"],
+                               spaceBefore=em_to_pt(0.5), spaceAfter=em_to_pt(1.0))]
+        if tag == "img":
+            return self.image(element, width)
+        if tag == "dl":
+            out = []
+            for child in element:
+                style = "Strong" if child.tag == "dt" else "ListItem"
+                out.extend(self.paragraph(child, style))
+            return out
+        if tag in ("div", "section"):
+            return self.blocks(element, width, body_style)
+        # Anything else still renders as text, so content is never dropped silently.
+        return self.paragraph(element, body_style)
+
+    def list(self, element, width: float) -> ListFlowable:
+        ordered = element.tag == "ol"
+        items = []
+        for li in element.findall("li"):
+            content = []
+            block_children = [c for c in li if c.tag in ("p", "ul", "ol", "pre", "blockquote", "table")]
+            if block_children and any(c.tag == "p" for c in block_children):
+                content.extend(self.blocks(li, width - em_to_pt(1.5), "ListItem"))
             else:
-                text += child.text
-                
-        for nested in child:
-            if nested.text:
-                if nested.tag == 'strong' or nested.tag == 'b':
-                    text += f'<b>{nested.text}</b>'
-                elif nested.tag == 'em' or nested.tag == 'i':
-                    text += f'<i>{nested.text}</i>'
-                else:
-                    text += nested.text
-            if nested.tail:
-                text += nested.tail
-                
-        if child.tail:
-            text += child.tail
-            
-    return text.strip()
+                text = inline(li, self.link_color)
+                if text:
+                    content.append(Paragraph(text, self.styles["ListItem"]))
+                for nested in li:
+                    if nested.tag in ("ul", "ol"):
+                        content.append(self.list(nested, width - em_to_pt(1.5)))
+            if content:
+                items.append(ListItem(content))
+        kwargs = {"bulletType": "1", "bulletFormat": "%s."} if ordered else {"bulletType": "bullet", "start": "•"}
+        if ordered and element.get("start"):
+            kwargs["start"] = element.get("start")
+        return ListFlowable(
+            items,
+            leftIndent=em_to_pt(1.5),
+            bulletFontName="BerninoSans",
+            bulletFontSize=self.styles["ListItem"].fontSize,
+            spaceAfter=em_to_pt(0.6),
+            **kwargs,
+        )
 
-def validate_markdown(text: str) -> None:
-    """Validate markdown syntax."""
-    stack = []
-    for i, char in enumerate(text):
-        if char in '[(':
-            stack.append((char, i))
-        elif char in '])':
-            if not stack:
-                raise InvalidMarkdownError(f"Unmatched closing bracket at position {i}")
-            last_char, _ = stack.pop()
-            if (char == ']' and last_char != '[') or (char == ')' and last_char != '('):
-                raise InvalidMarkdownError(f"Mismatched brackets at position {i}")
-    if stack:
-        pos = stack[-1][1]
-        raise InvalidMarkdownError(f"Unclosed bracket at position {pos}")
+    def table(self, element, width: float) -> Table:
+        rows, header_rows = [], 0
+        for tr in element.iter("tr"):
+            cells = [c for c in tr if c.tag in ("th", "td")]
+            if cells and all(c.tag == "th" for c in cells) and len(rows) == header_rows:
+                header_rows += 1
+                rows.append([Paragraph(inline(c, self.link_color), self.styles["TableHeader"]) for c in cells])
+            else:
+                rows.append([Paragraph(inline(c, self.link_color), self.styles["TableCell"]) for c in cells])
+        columns = max((len(r) for r in rows), default=1)
+        for row in rows:
+            row.extend([""] * (columns - len(row)))
+        table = Table(rows, colWidths=[width / columns] * columns, repeatRows=header_rows)
+        style = [
+            ("GRID", (0, 0), (-1, -1), 0.5, self.colors["table_border"]),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]
+        if header_rows:
+            style.append(("BACKGROUND", (0, 0), (-1, header_rows - 1), self.colors["table_header_background"]))
+        table.setStyle(TableStyle(style))
+        table.spaceAfter = em_to_pt(1.0)
+        return table
 
-def convert_markdown_to_pdf(
-    markdown_text: str,
-    output_path: str,
-    theme: str = 'light',
-    progress_callback: Optional[callable] = None
-) -> bool:
-    """Convert markdown to PDF using VS Code styling."""
+    def image(self, element, width: float) -> list:
+        src = element.get("src")
+        if not src:
+            return []
+        try:
+            if is_url(src):
+                src = download_image(src, self.temp_dir)
+            w, h = get_image_size(src, width)
+            return [Image(src, width=w, height=h)]
+        except ImageError as e:
+            warn(str(e))
+            return []
+
+
+def convert_markdown_to_pdf(markdown_text: str, output_path: str, theme: str = "light") -> None:
+    """Convert Markdown text to a PDF at output_path. Raises MDPDFError on failure."""
+    if theme not in THEME_COLORS:
+        raise MDPDFError(f"Unknown theme '{theme}'. Use one of: {', '.join(THEME_COLORS)}")
+    try:
+        body = markdown.markdown(markdown_text, extensions=["extra", "sane_lists"], output_format="xhtml")
+        root = ElementTree.fromstring(f"<root>{to_xml(body)}</root>")
+    except Exception as e:
+        raise InvalidMarkdownError(f"Failed to parse markdown: {e}")
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
-            if progress_callback:
-                progress_callback(0, "Starting conversion...")
-            
-            # Handle empty content
-            if not markdown_text.strip():
-                doc = SimpleDocTemplate(
-                    output_path,
-                    pagesize=A4,
-                    rightMargin=72,
-                    leftMargin=72,
-                    topMargin=72,
-                    bottomMargin=72
-                )
-                doc.build([])
-                return True
-            
-            # Split content but preserve header and signature newlines
-            lines = markdown_text.split('\n')
-            processed_lines = []
-            in_header = True
-            in_signature = False
-            
-            for line in lines:
-                if line.strip() == '':
-                    processed_lines.append('')  # Keep empty lines
-                    if len(processed_lines) > 4:  # After title, role, blank line, and date
-                        in_header = False
-                elif in_header:
-                    processed_lines.append(line)  # Keep header lines as-is
-                elif 'Hope to hear from you soon' in line:  # Start of signature
-                    in_signature = True
-                    processed_lines.append(line)
-                elif in_signature:
-                    processed_lines.append(line)  # Preserve signature line breaks
-                else:
-                    processed_lines.append(line.rstrip())  # Outside header/signature, replace single newlines
-            
-            processed_text = '\n'.join(processed_lines)
-            
-            # Validate markdown syntax
-            validate_markdown(processed_text)
-            
-            try:
-                # Parse markdown to HTML with extensions
-                html = markdown.markdown(
-                    processed_text,
-                    extensions=[
-                        'fenced_code',
-                        'codehilite',
-                        'attr_list',
-                        'tables',
-                        'toc',
-                        'extra',
-                    ],
-                    output_format='xhtml'
-                )
-            except Exception as e:
-                raise InvalidMarkdownError(f"Failed to parse markdown: {str(e)}")
-            
-            if progress_callback:
-                progress_callback(25, "Markdown parsed...")
-                
-            # Create PDF document with styles
+            flowables = Renderer(theme, temp_dir).blocks(root)
             doc = SimpleDocTemplate(
                 output_path,
                 pagesize=A4,
-                rightMargin=72,
-                leftMargin=72,
-                topMargin=72,
-                bottomMargin=72
+                leftMargin=MARGIN,
+                rightMargin=MARGIN,
+                topMargin=MARGIN,
+                bottomMargin=MARGIN,
             )
-            
-            page_width = A4[0] - 144  # Width minus margins
-            styles = get_vscode_stylesheet(theme)
-            
-            if progress_callback:
-                progress_callback(50, "Styles applied...")
-                
-            # Convert HTML to flowables
-            elements = []
-            try:
-                root = ElementTree.fromstring(f"<root>{html}</root>")
-            except ElementTree.ParseError as e:
-                raise InvalidMarkdownError(f"Generated HTML is invalid: {str(e)}")
-            
-            # Track document sections
-            in_header = False
-            in_signature = False
-            last_was_heading = False
-            
-            for element in root.iter():
-                if element.tag == 'root':
-                    continue
-                
-                if element.tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6'):
-                    text = process_inline_text(element)
-                    style = f'Heading{element.tag[1]}'
-                    elements.append(Paragraph(text, styles[style]))
-                    
-                    # Update section tracking
-                    if element.tag == 'h1':
-                        in_header = True
-                    else:
-                        in_header = False
-                    
-                    last_was_heading = True
-                    
-                elif element.tag == 'p':
-                    text = process_inline_text(element)
-                    
-                    # Check for signature section
-                    if 'Hope to hear from you soon' in text:
-                        in_signature = True
-                        
-                    # Use special styles for different sections
-                    if in_header:
-                        if 'ITALICS' in text:  # Date line
-                            text = text.replace('ITALICS', '').strip()
-                            elements.append(Paragraph(text, styles['Heading3']))
-                        else:  # Role line
-                            elements.append(Paragraph(text, styles['Heading2']))
-                            if last_was_heading:
-                                elements.append(Spacer(1, em_to_pt(0.3)))
-                    elif in_signature:
-                        # Split signature into lines and add each as separate paragraph
-                        sig_lines = text.split('\n')
-                        for line in sig_lines:
-                            if line.strip():
-                                elements.append(Paragraph(line.strip(), styles['Signature']))
-                    else:
-                        elements.append(Paragraph(text, styles['Body']))
-                    last_was_heading = False
-                    
-                elif element.tag == 'ul':
-                    list_items = []
-                    for li in element.findall('li'):
-                        text = process_inline_text(li)
-                        if text.strip():
-                            list_items.append(Paragraph('• ' + text.strip(), styles['ListItem']))
-                    # Add all list items
-                    elements.extend(list_items)
-                    # Add space after the whole list
-                    if list_items:  # Only add space if list wasn't empty
-                        elements.append(Spacer(1, em_to_pt(0.8)))
-                    last_was_heading = False
-                    
-                elif element.tag == 'pre':
-                    # Handle code blocks properly
-                    code = element.find('code')
-                    if code is not None:
-                        # Get the code text
-                        text = code.text.strip('`') if code.text else ''
-                        
-                        # Split into lines and process each line
-                        lines = text.split('\n')
-                        processed_lines = []
-                        
-                        for line in lines:
-                            line = line.rstrip()  # Remove trailing whitespace
-                            if line.lstrip().startswith('#'):  # Python comment
-                                processed_lines.append(Paragraph(line, styles['CodeComment']))
-                            else:
-                                processed_lines.append(Paragraph(line, styles['Pre']))
-                        
-                        elements.extend(processed_lines)
-                    else:
-                        text = element.text.strip('`') if element.text else ''
-                        elements.append(Paragraph(text, styles['Pre']))
-                    last_was_heading = False
-                    
-                elif element.tag == 'img':
-                    src = element.get('src')
-                    if not src:
-                        continue
-                        
-                    # Handle remote images
-                    if is_url(src):
-                        try:
-                            src = download_image(src, temp_dir)
-                        except ImageError as e:
-                            print(f"Warning: Failed to download image {src}: {e}")
-                            continue
-                    
-                    # Calculate image size
-                    try:
-                        width, height = get_image_size(src, page_width)
-                        image = Image(src, width=width, height=height)
-                        elements.append(image)
-                    except ImageError as e:
-                        print(f"Warning: Failed to process image {src}: {e}")
-                        continue
-                    last_was_heading = False
-            
-            if progress_callback:
-                progress_callback(75, "Content processed...")
-                
-            # Generate PDF
-            doc.build(elements)
-            
-            if progress_callback:
-                progress_callback(100, "PDF generated successfully!")
-                
-            return True
-            
+            doc.build(flowables)
+    except MDPDFError:
+        raise
     except Exception as e:
-        raise PDFGenerationError(f"Failed to generate PDF: {str(e)}") 
+        raise PDFGenerationError(f"Failed to generate PDF: {e}")

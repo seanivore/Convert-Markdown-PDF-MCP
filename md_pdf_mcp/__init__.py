@@ -1,33 +1,18 @@
-"""
-MD-PDF-MCP: VS Code-styled Markdown to PDF converter
+"""md-pdf-mcp: an MCP server that converts Markdown to PDF in VS Code's markdown style."""
 
-This module provides the core functionality for converting markdown documents to PDFs
-using VS Code's exact styling through ReportLab's PLATYPUS framework.
-"""
-
-import asyncio
-from .server import serve
 from .converter import (
-    convert_markdown_to_pdf,
-    MDPDFError,
+    ImageError,
     InvalidMarkdownError,
+    MDPDFError,
     PDFGenerationError,
-    ImageError
+    convert_markdown_to_pdf,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-async def _async_main():
-    """Async entry point for the MCP server."""
-    await serve()
 
-def main():
-    """Synchronous entry point for the MCP server.
-    
-    This is the entry point used by the console script defined in pyproject.toml.
-    It wraps the async entry point in asyncio.run().
-    """
-    asyncio.run(_async_main())
+def main() -> None:
+    """Console-script entry point: run the MCP server over stdio."""
+    from .server import serve
 
-if __name__ == '__main__':
-    main()
+    serve()

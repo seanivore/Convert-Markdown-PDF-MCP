@@ -11,30 +11,37 @@ from reportlab.lib.enums import TA_LEFT, TA_CENTER
 from reportlab.lib.colors import Color, HexColor
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from pathlib import Path
 
-# Register fonts in document hierarchy order
-# H1 - Title
-pdfmetrics.registerFont(TTFont('BerninaSans-CompressedBold', 'fonts/TTF/Bernina Sans-Compressed Bold.ttf'))
+FONT_DIR = Path(__file__).parent / "fonts" / "TTF"
 
-# H2 - Role/Bold Text
-pdfmetrics.registerFont(TTFont('BerninoSans-CondensedBold', 'fonts/TTF/Bernino Sans-Condensed Bold.ttf'))
+# Font name -> file in FONT_DIR. Paths resolve from the package, so the server
+# works from any working directory and from an installed wheel.
+FONT_FILES = {
+    "BerninaSans-CompressedBold": "Bernina Sans-Compressed Bold.ttf",  # H1
+    "BerninoSans-CondensedBold": "Bernino Sans-Condensed Bold.ttf",    # H2
+    "BerninoSans-Light": "Bernino Sans-Light.ttf",
+    "BerninoSans-LightItalic": "Bernino Sans-Light Italic.ttf",        # H3, italics
+    "BerninaSans-CondensedBold": "Bernina Sans-Condensed Bold.ttf",    # H4
+    "BerninaSans-Narrow": "Bernina Sans-Narrow Regular.ttf",           # H5, H6
+    "BerninoSans": "Bernino Sans-Regular.ttf",                         # body
+    "BerninoSans-Bold": "Bernino Sans-Bold.ttf",                       # bold
+    "BerninoSans-NarrowExtrabold": "Bernina Sans-Narrow Extrabold.ttf",
+}
 
-# H3 - Date/Italics
-pdfmetrics.registerFont(TTFont('BerninoSans-Light', 'fonts/TTF/Bernino Sans-Light.ttf'))
-pdfmetrics.registerFont(TTFont('BerninoSans-LightItalic', 'fonts/TTF/Bernino Sans-Light Italic.ttf'))
+for _name, _file in FONT_FILES.items():
+    pdfmetrics.registerFont(TTFont(_name, str(FONT_DIR / _file)))
+    # Each display face maps to itself, so <b> and <i> inside a heading never fail.
+    pdfmetrics.registerFontFamily(_name, normal=_name, bold=_name, italic=_name, boldItalic=_name)
 
-# H4 - Section Headers
-pdfmetrics.registerFont(TTFont('BerninaSans-CondensedBold', 'fonts/TTF/Bernina Sans-Condensed Bold.ttf'))
-
-# H5 - Subsection Titles
-pdfmetrics.registerFont(TTFont('BerninaSans-Narrow', 'fonts/TTF/Bernina Sans-Narrow Regular.ttf'))
-
-# Body Text
-pdfmetrics.registerFont(TTFont('BerninoSans', 'fonts/TTF/Bernino Sans-Regular.ttf'))
-
-# Core font variations we need
-pdfmetrics.registerFont(TTFont('BerninoSans-Bold', 'fonts/TTF/Bernino Sans-Bold.ttf'))
-pdfmetrics.registerFont(TTFont('BerninoSans-NarrowExtrabold', 'fonts/TTF/Bernina Sans-Narrow Extrabold.ttf'))
+# The body family: <b> and <i> in body text switch to the real bold and italic files.
+pdfmetrics.registerFontFamily(
+    "BerninoSans",
+    normal="BerninoSans",
+    bold="BerninoSans-Bold",
+    italic="BerninoSans-LightItalic",
+    boldItalic="BerninoSans-Bold",
+)
 
 def px_to_pt(px: float) -> float:
     """Convert pixels to points (1px = 0.75pt)"""
@@ -54,6 +61,10 @@ THEME_COLORS = {
         'pre_text': Color(220/255, 220/255, 220/255),
         'comment': Color(87/255, 166/255, 74/255),
         'widget_border': Color(0, 0, 0, alpha=0.14),  # Needed for code blocks
+        'quote_text': HexColor('#555555'),
+        'quote_border': HexColor('#c8c8c8'),
+        'table_border': HexColor('#d0d0d0'),
+        'table_header_background': HexColor('#f3f3f3'),
     },
     'high-contrast': {
         'text': colors.black,
@@ -63,6 +74,10 @@ THEME_COLORS = {
         'pre_text': colors.white,
         'comment': Color(87/255, 166/255, 74/255),
         'widget_border': colors.black,  # Needed for code blocks
+        'quote_text': colors.black,
+        'quote_border': colors.black,
+        'table_border': colors.black,
+        'table_header_background': HexColor('#e6e6e6'),
     }
 }
 
@@ -105,8 +120,8 @@ def get_vscode_stylesheet(theme: str = 'light') -> StyleSheet1:
         fontName='BerninoSans-CondensedBold',
         fontSize=px_to_pt(16),
         leading=em_to_pt(1.15),
-        spaceBefore=em_to_pt(0.2),
-        spaceAfter=em_to_pt(2.0),
+        spaceBefore=em_to_pt(1.2),
+        spaceAfter=em_to_pt(0.6),
     ))
 
     # H3 - Date/Italics
@@ -116,8 +131,8 @@ def get_vscode_stylesheet(theme: str = 'light') -> StyleSheet1:
         fontName='BerninoSans-LightItalic',
         fontSize=px_to_pt(14),
         leading=em_to_pt(1.2),
-        spaceBefore=0,
-        spaceAfter=em_to_pt(3.0),
+        spaceBefore=em_to_pt(1.0),
+        spaceAfter=em_to_pt(0.5),
     ))
 
     # H4 - Section Headers
@@ -142,20 +157,19 @@ def get_vscode_stylesheet(theme: str = 'light') -> StyleSheet1:
         spaceAfter=em_to_pt(0.5),
     ))
 
+    # H6 - same face as H5, a step smaller
+    styles.add(ParagraphStyle(
+        name='Heading6',
+        parent=styles['Heading5'],
+        fontSize=px_to_pt(12),
+    ))
+
     # List items
     styles.add(ParagraphStyle(
         name='ListItem',
         parent=styles['Body'],
-        fontName='BerninoSans-NarrowExtrabold',
-        fontSize=px_to_pt(11),
-        leftIndent=em_to_pt(1.2),
-        bulletIndent=em_to_pt(0.8),
-        spaceBefore=em_to_pt(0.2),
-        spaceAfter=em_to_pt(0.2),
-        leading=13,
-        wordSpacing=2,
-        tracking=110,
-        textTransform='uppercase',
+        spaceBefore=0,
+        spaceAfter=em_to_pt(0.3),
     ))
 
     # Emphasized text (italics)
@@ -178,6 +192,7 @@ def get_vscode_stylesheet(theme: str = 'light') -> StyleSheet1:
     styles.add(ParagraphStyle(
         name='Code',
         parent=styles['Body'],
+        backColor=None,
         fontName='Courier',
         fontSize=px_to_pt(11),
         leading=em_to_pt(1.2),
@@ -213,13 +228,26 @@ def get_vscode_stylesheet(theme: str = 'light') -> StyleSheet1:
         underline=1,
     ))
 
-    # Signature style - preserve line breaks
+    # Blockquotes
     styles.add(ParagraphStyle(
-        name='Signature',
+        name='Blockquote',
         parent=styles['Body'],
-        spaceBefore=em_to_pt(1.0),
-        spaceAfter=em_to_pt(0.5),
-        keepWithNext=True,
+        textColor=colors['quote_text'],
+        spaceAfter=em_to_pt(0.4),
+    ))
+
+    # Tables
+    styles.add(ParagraphStyle(
+        name='TableCell',
+        parent=styles['Body'],
+        backColor=None,
+        spaceAfter=0,
+    ))
+
+    styles.add(ParagraphStyle(
+        name='TableHeader',
+        parent=styles['TableCell'],
+        fontName='BerninoSans-Bold',
     ))
 
     return styles
