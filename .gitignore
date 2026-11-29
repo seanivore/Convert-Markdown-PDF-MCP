@@ -17,7 +17,6 @@ __pycache__/
 node_modules/
 npm-debug.log*
 *.log
-*.lock
 
 # OS files
 .DS_Store
@@ -36,3 +35,8 @@ target/
 **/*.rs.bk
 .cargo/
 rusty-tags.vi
+
+# uv and build output
+.venv/
+dist/
+.pytest_cache/
