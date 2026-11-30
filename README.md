@@ -64,7 +64,7 @@ convert_markdown_to_pdf("# Hello\n\nSome **bold** text.", "/tmp/hello.pdf", them
 
 ## How It Works
 
-`md_pdf_mcp/converter.py` parses Markdown with Python-Markdown, walks the resulting HTML, and builds ReportLab flowables. `md_pdf_mcp/vscode_styles.py` holds the type scale and colors, modeled on VS Code's markdown preview stylesheet, which is kept in `docs/markdown.css`. ReportLab replaced an earlier WeasyPrint attempt. The fonts live inside the package, so the server starts from any working directory.
+`md_pdf_mcp/converter.py` parses Markdown with Python-Markdown, walks the resulting HTML, and builds ReportLab flowables. `md_pdf_mcp/vscode_styles.py` holds the type scale and colors, modeled on VS Code's markdown preview stylesheet, which is kept in `docs/markdown.css`. ReportLab replaced an earlier WeasyPrint attempt. The fonts are IBM Plex Sans, under the SIL Open Font License (`md_pdf_mcp/fonts/TTF/OFL.txt`). They live inside the package, so the server starts from any working directory.
 
 ## Development
 
