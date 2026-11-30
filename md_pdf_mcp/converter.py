@@ -218,7 +218,7 @@ class Renderer:
         return ListFlowable(
             items,
             leftIndent=em_to_pt(1.5),
-            bulletFontName="BerninoSans",
+            bulletFontName="IBMPlexSans",
             bulletFontSize=self.styles["ListItem"].fontSize,
             spaceAfter=em_to_pt(0.6),
             **kwargs,
